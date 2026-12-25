@@ -58,7 +58,7 @@ svg{display:block;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:
   <section class="intro" id="intro" aria-labelledby="intro-title">
     <div class="intro-icon"><svg aria-hidden="true"><use href="#i-camera"/></svg></div>
     <h1 id="intro-title">ارسم فوق صورة الكاميرا</h1>
-    <p id="intro-copy" role="status">دوس نقطة البداية ونقطة النهاية، وتطلع ماسورة بكوعها. أو حط رمز في مكانه. دي معاينة، مش مخطط للتنفيذ.</p>
+    <p id="intro-copy" role="status">ارسم بصباعك على الشاشة. أول ما تشيل إيدك الخط يتصلح ويطلع ماسورة نضيفة. أو حط رمز في مكانه. دي معاينة، مش مخطط للتنفيذ.</p>
     <button class="start" id="start" type="button">شغّل الكاميرا</button>
     <small>الفيديو ما بيتبعتش. النت مطلوب لمعاينة السبابة. الطول بالسنتيمتر بعد معايرة مرة واحدة.</small>
   </section>
@@ -102,8 +102,8 @@ for(const c of [pipesLayer,art]){c.classList.add('retained');c.setAttribute('ari
 let dirty=null;
 const ns='http://www.w3.org/2000/svg';
 const cursorSvg=document.createElementNS(ns,'svg');cursorSvg.setAttribute('aria-hidden','true');cursorSvg.setAttribute('class','cursor-overlay');
-const ghostOutline=document.createElementNS(ns,'polyline'),ghostCore=document.createElementNS(ns,'polyline'),cursorDot=document.createElementNS(ns,'circle'),cornerDot=document.createElementNS(ns,'circle');
-for(const [el,attrs] of [[ghostOutline,{stroke:'#241c14','stroke-linecap':'round',fill:'none'}],[ghostCore,{stroke:'#ffc185','stroke-linecap':'round',fill:'none'}],[cursorDot,{fill:'#ffc185',stroke:'#251b10','stroke-width':'2'}],[cornerDot,{fill:'#103c32',stroke:'#9af1cc','stroke-width':'2',display:'none'}]]){
+const ghostOutline=document.createElementNS(ns,'polyline'),ghostCore=document.createElementNS(ns,'polyline'),cursorDot=document.createElementNS(ns,'circle');
+for(const [el,attrs] of [[ghostOutline,{stroke:'#241c14','stroke-linecap':'round',fill:'none'}],[ghostCore,{stroke:'#ffc185','stroke-linecap':'round',fill:'none'}],[cursorDot,{fill:'#ffc185',stroke:'#251b10','stroke-width':'2'}]]){
   for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);
   cursorSvg.append(el);
 }
@@ -223,14 +223,14 @@ function paintEdit(){
   dirty={x:Math.floor(ax-25),y:Math.floor(ay-25),w:Math.ceil(bx-ax+51),h:Math.ceil(by-ay+51)};
 }
 function redraw(){
-  ink.clearRect(0,0,W,H);pipesContext.clearRect(0,0,W,H);
+  ink.clearRect(0,0,W,H);pipesContext.clearRect(0,0,W,H);liveBox=null;
   for(const run of runs)if(!grab?.dragging||grab.run!==run)drawRun(pipesContext,run);
   for(const p of stamps)if(!grab?.dragging||p.attach?.run!==grab.run)drawStamp(p);
   paintEdit();geometryHandles();
 }
 const widths=[.68,1,1.35];
 const arabicNumber=new Intl.NumberFormat('ar-EG',{maximumFractionDigits:0});
-let runs=[],anchor=null,chain=null,focused=null,lastMeasure=null,widthIndex=1,grab=null,dragFrame=0,touchUntil=0;
+let runs=[],anchor=null,chain=null,focused=null,lastMeasure=null,widthIndex=1,grab=null,dragFrame=0,touchUntil=0,live=null;
 const handleGroup=document.createElementNS(ns,'g'),selectionGroup=document.createElementNS(ns,'g');
 const planSvg=document.createElementNS(ns,'svg');planSvg.classList.add('cursor-overlay','plan-overlay');planSvg.setAttribute('aria-hidden','true');
 planSvg.append(handleGroup,selectionGroup);stage.insertBefore(planSvg,cursorSvg);
@@ -264,16 +264,68 @@ function lCorner(a,b){
   const dx=Math.abs((b.x-a.x)*W),dy=Math.abs((b.y-a.y)*H);
   return dx>=dy?{x:b.x,y:a.y,auto:true}:{x:a.x,y:b.y,auto:true};
 }
-function routeNodes(a,b,degrees,scale){
-  if(degrees!==null)return [{...b}];
-  const dx=(b.x-a.x)*W,dy=(b.y-a.y)*H;
-  if(Math.min(Math.abs(dx),Math.abs(dy))<Math.max(24,minFor('pipe',scale)))return [{...b}];
-  return [lCorner(a,b),{...b}];
-}
 function legsOk(nodes,scale){
   for(let i=1;i<nodes.length;i++)if(gapPx(nodes[i-1],nodes[i])<minFor('pipe',scale))return false;
   for(let i=2;i<nodes.length;i++)if(reverse(nodes[i-2],nodes[i-1],nodes[i]))return false;
   return true;
+}
+function simplifyStroke(points){
+  if(!points||points.length<2)return null;
+  const minLen=minFor('pipe',widths[widthIndex]),first=points[0],last=points.at(-1),chord=gapPx(first,last);
+  if(chord<minLen)return null;
+  const A=px(first),B=px(last),ux=(B.x-A.x)/chord,uy=(B.y-A.y)/chord;
+  let apex=null,deviation=0;
+  for(const point of points){const q=px(point),d=Math.abs((q.x-A.x)*uy-(q.y-A.y)*ux);if(d>deviation){deviation=d;apex=q}}
+  const snap=snapEdge(first,last);
+  if(!apex||deviation<Math.max(18,chord*.18)){
+    if(gapPx(first,snap.point)<minLen)return null;
+    return {nodes:[{...first},{...snap.point}],degrees:snap.degrees};
+  }
+  const corner=Math.hypot(apex.x-B.x,apex.y-A.y)<=Math.hypot(apex.x-A.x,apex.y-B.y)?{x:B.x,y:A.y}:{x:A.x,y:B.y};
+  const mid=unit(corner.x,corner.y);
+  if(gapPx(first,mid)<minLen||gapPx(mid,last)<minLen)return null;
+  return {nodes:[{...first},{...mid},{...last}],degrees:null};
+}
+let liveBox=null;
+function paintLive(){
+  if(!live||!live.points.length)return;
+  const points=live.points;
+  if(liveBox){
+    ink.clearRect(liveBox.x,liveBox.y,liveBox.w,liveBox.h);
+    for(const stamp of stamps){
+      const at=stamp.attach?px(stamp.attach.node):{x:stamp.x*W,y:stamp.y*H};
+      if(at.x>liveBox.x-24&&at.x<liveBox.x+liveBox.w+24&&at.y>liveBox.y-24&&at.y<liveBox.y+liveBox.h+24)drawStamp(stamp);
+    }
+  }
+  const path=new Path2D();path.moveTo(points[0].x*W,points[0].y*H);
+  for(let i=1;i<points.length;i++)path.lineTo(points[i].x*W,points[i].y*H);
+  let ax=W,ay=H,bx=0,by=0;
+  for(const p of points){ax=Math.min(ax,p.x*W);ay=Math.min(ay,p.y*H);bx=Math.max(bx,p.x*W);by=Math.max(by,p.y*H)}
+  liveBox={x:Math.floor(ax-9),y:Math.floor(ay-9),w:Math.ceil(bx-ax+19),h:Math.ceil(by-ay+19)};
+  ink.save();ink.lineCap='round';ink.lineJoin='round';
+  ink.strokeStyle='#2a2119';ink.lineWidth=7;ink.stroke(path);
+  ink.strokeStyle='#ffc185';ink.lineWidth=4;ink.stroke(path);ink.restore();
+}
+function beginStroke(p){live={points:[{x:p.x,y:p.y}],travel:0};handHint()}
+function feedStroke(p,light){
+  if(!live)beginStroke(p);
+  const last=live.points.at(-1),next=light?{x:last.x+.7*(p.x-last.x),y:last.y+.7*(p.y-last.y)}:{x:p.x,y:p.y},step=gapPx(last,next);
+  if(step<1.2)return;
+  live.points.push(next);live.travel+=step;paintLive();
+  if(live.points.length>900)finishStroke();
+}
+function finishStroke(){
+  if(!live)return;
+  const simplified=simplifyStroke(live.points);live=null;liveBox=null;
+  let committed=null;
+  if(simplified){
+    committed={kind:'pipe',nodes:simplified.nodes,scale:widths[widthIndex]};
+    runs.push(committed);if(runs.length>75)runs.shift();
+    focused=committed;lastMeasure={a:committed.nodes[0],b:committed.nodes.at(-1),degrees:simplified.degrees,path:committed.nodes};
+  }
+  redraw();syncControls();handHint();
+  if(committed)setMeasure(lastMeasure.a,lastMeasure.b,lastMeasure.degrees,lastMeasure.path);
+  if(committed&&!nudged&&!activeCalibration()){nudged=true;say('عايز الطول بالسنتيمتر؟ اضغط «معايرة» مرة واحدة.')}
 }
 function pathPx(path){return path.length<2?0:path.reduce((sum,p,i)=>i?sum+gapPx(path[i-1],p):0,0)}
 function setMeasure(a,b,degrees,path){
@@ -295,8 +347,12 @@ function updatePlanHints(){
   if(calibStep){say(calibStep.a?'دوس على النقطة التانية لنفس المسافة.':'معايرة: دوس على أول نقطة.');return}
   if(mode==='stamp'){say(`اختار مكان ${marks[selected].label} على الشاشة.`);return}
   if(grab?.dragging){say('حرّك الرأس لتعديل المسار، وسيب صباعك عشان تثبّت.');return}
+  if(mode==='pipe'){
+    if(live){say('سيب إيدك لما تخلص، والخط هيتصلح ويطلع ماسورة نضيفة.');return}
+    say(focused?'اسحب الطرف أو الكوع للتعديل، أو ارسم ماسورة تانية.':'ارسم بصباعك، وأول ما تشيل إيدك الخط يتصلح لوحده.');
+    return;
+  }
   if(anchor){say(chain?'دوس على النقطة الجاية عشان تكمّل، أو اضغط «إنهاء».':'النقطة الأولى اتثبتت. دوس في مكان النهاية.');return}
-  if(trackerState==='loading'){say('تقدر تحدد النقط بالدوس. معاينة السبابة لسه بتجهز.');return}
   say(focused?'اسحب أي رأس للتعديل، أو دوس على مكان بداية جديد.':'دوس على الشاشة عشان تحط نقطة البداية.');
 }
 function circleNode(group,x,y,r,fill,stroke,sw){
@@ -332,26 +388,22 @@ function endChain(){
 function handleTap(p){
   if(calibStep){calibTap(p);return}
   if(mode==='stamp'){placeMark(p);return}
+  if(mode!=='line')return;
   if(!anchor){
     anchor=p;chain=null;clearPreview();setMeasure();syncControls();geometryHandles();handHint();return;
   }
   if(gapPx(anchor,p)<=15){endChain();return}
-  const proposal=snapEdge(anchor,p),scale=chain?.scale??widths[widthIndex];
-  if(gapPx(anchor,proposal.point)<minFor(mode,scale)){say('المسافة قصيرة. اختار نقطة أبعد.');return}
-  const added=mode==='pipe'?routeNodes(anchor,proposal.point,proposal.degrees,scale):[{...proposal.point}];
-  const tail=chain?[...chain.nodes,...added]:[anchor,...added];
-  const ok=mode==='pipe'?legsOk(tail,scale):!(chain&&chain.nodes.length>1&&reverse(chain.nodes.at(-2),anchor,proposal.point));
-  if(!ok){say('المسافة قصيرة أو راجعة على نفس الماسورة. اختار نقطة أبعد.');return}
-  const first=anchor,next=proposal.point;
+  const proposal=snapEdge(anchor,p),from=anchor,next=proposal.point;
+  if(gapPx(from,next)<minFor('line')){say('المسافة قصيرة. اختار نقطة أبعد.');return}
+  if(chain&&chain.nodes.length>1&&reverse(chain.nodes.at(-2),from,next)){say('النقطة دي راجعة على نفس الخط. اختار نقطة أبعد.');return}
   if(!chain){
-    chain={kind:mode,nodes:[{...first}],scale};
+    chain={kind:'line',nodes:[{...from}],scale:widths[widthIndex]};
     runs.push(chain);if(runs.length>75)runs.shift();
   }
-  chain.nodes.push(...added);anchor=next;focused=chain;clearPreview();
-  lastMeasure={a:first,b:next,degrees:proposal.degrees,path:[first,...added]};
-  setMeasure(first,next,proposal.degrees,lastMeasure.path);
+  chain.nodes.push({...next});anchor=next;focused=chain;clearPreview();
+  lastMeasure={a:from,b:next,degrees:proposal.degrees,path:[from,next]};
+  setMeasure(from,next,proposal.degrees,lastMeasure.path);
   redraw();syncControls();handHint();
-  if(!nudged&&mode==='pipe'&&!activeCalibration()){nudged=true;say('عايز الطول بالسنتيمتر؟ اضغط «معايرة» مرة واحدة.')}
   if(chain.nodes.length>=50)endChain();
 }
 function locateNode(p,kind=mode,endsOnly=false){
@@ -418,12 +470,14 @@ canvas.addEventListener('pointerdown',event=>{
   if(!isLive||changing||!event.isPrimary||event.button!==0)return;
   const from=pointerPoint(event),hit=mode!=='stamp'&&!calibStep?locateNode(from):null;
   grab={id:event.pointerId,from,hit,...hit,original:hit?{...hit.node}:null,dragging:false,moved:false,latest:null};
+  if(mode==='pipe'&&!hit&&!calibStep){grab.drawing=true;live=null;beginStroke(from)}
   try{canvas.setPointerCapture(event.pointerId)}catch{}
 });
 canvas.addEventListener('pointermove',event=>{
   if(!isLive||changing||!event.isPrimary||mode==='stamp'||calibStep)return;
   const next=pointerPoint(event);
   if(grab&&grab.id===event.pointerId){
+    if(grab.drawing){feedStroke(next,true);return}
     if(gapPx(grab.from,next)>7)grab.moved=true;
     if(grab.moved&&grab.hit){
       if(!grab.dragging){grab.dragging=true;grab.nodes0=grab.run.nodes.map(n=>({...n}));focused=grab.run;anchor=null;chain=null;clearPreview();redraw();syncControls();handHint()}
@@ -434,27 +488,24 @@ canvas.addEventListener('pointermove',event=>{
 });
 canvas.addEventListener('pointerup',event=>{
   if(!grab||event.pointerId!==grab.id)return;
+  if(grab.drawing){if(live){const end=pointerPoint(event),last=live.points.at(-1);if(gapPx(last,end)>0.5){live.points.push(end);paintLive()}}grab=null;finishStroke();return}
   if(grab.dragging){grab.latest=pointerPoint(event);finishDrag(false);return}
   const p=grab.from,valid=!grab.moved&&gapPx(grab.from,pointerPoint(event))<=9;grab=null;
   if(valid&&isLive&&!changing)handleTap(p);
 });
-canvas.addEventListener('pointercancel',event=>{if(grab?.id===event.pointerId)finishDrag(true)});
-canvas.addEventListener('lostpointercapture',event=>{if(grab?.id===event.pointerId)finishDrag(true)});
+canvas.addEventListener('pointercancel',event=>{if(grab?.id===event.pointerId){if(grab.drawing){grab=null;finishStroke()}else finishDrag(true)}});
+canvas.addEventListener('lostpointercapture',event=>{if(grab?.id===event.pointerId){if(grab.drawing){grab=null;finishStroke()}else finishDrag(true)}});
 function placeMark(p){
   const item={...p,i:selected},hit=locateNode(p,'pipe',true);
   if(hit&&gapPx(hit.node,p)<=28)item.attach=hit;
   stamps.push(item);if(stamps.length>500){stamps.shift();redraw()}else drawStamp(item);syncControls();
 }
 function renderBand(point){
-  if(!anchor||grab?.dragging||mode==='stamp'||calibStep)return;
-  const p=snapEdge(anchor,unit(point.x,point.y)),scale=chain?.scale??widths[widthIndex];
-  const route=mode==='pipe'?routeNodes(anchor,p.point,p.degrees,scale):[{...p.point}];
-  const screen=[anchor,...route].map(px),points=screen.map(q=>`${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' ');
-  const valid=mode==='pipe'?legsOk(chain?[...chain.nodes,...route]:[anchor,...route],scale):gapPx(anchor,p.point)>=minFor(mode,scale);
-  const b=screen.at(-1);
+  if(!anchor||grab?.dragging||mode!=='line'||calibStep)return;
+  const p=snapEdge(anchor,unit(point.x,point.y)),a=px(anchor),b=px(p.point),points=`${a.x.toFixed(1)},${a.y.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`;
+  const valid=gapPx(anchor,p.point)>=minFor('line');
   cursorSvg.style.display='block';ghostOutline.setAttribute('points',points);ghostCore.setAttribute('points',points);
-  if(screen.length>2){cornerDot.setAttribute('display','inline');cornerDot.setAttribute('cx',screen[1].x);cornerDot.setAttribute('cy',screen[1].y)}else cornerDot.setAttribute('display','none');
-  ghostOutline.setAttribute('stroke-width',mode==='pipe'?Math.round(10*widths[widthIndex]):'5');ghostCore.setAttribute('stroke-width',mode==='pipe'?Math.round(5*widths[widthIndex]):'2');
+  ghostOutline.setAttribute('stroke-width','5');ghostCore.setAttribute('stroke-width','2');
   ghostCore.setAttribute('stroke',p.degrees!==null?'#9af1cc':'#ffe4ab');ghostOutline.setAttribute('opacity',valid?'.45':'0');ghostCore.setAttribute('opacity',valid?'.87':'0');
   ghostCore.setAttribute('stroke-dasharray','8 5');cursorDot.setAttribute('cx',b.x);cursorDot.setAttribute('cy',b.y);cursorDot.setAttribute('r',valid?'6':'4');cursorDot.setAttribute('fill',p.degrees!==null?'#9af1cc':'#ffc185');
   const tag=p.degrees!==null&&valid;
@@ -517,6 +568,7 @@ new ResizeObserver(()=>{
 function resetHand(keepTouch=false){tip=null;smooth=null;lastGood=0;resetAim(keepTouch)}
 function setMode(next){
   if(grab?.dragging)finishDrag(true);else grab=null;
+  if(live)finishStroke();
   if(calibStep)closeCalibration();
   lastMeasure=null;endChain();resetHand();mode=next;focused=null;fps.textContent='— FPS';measureStart=0;measured=0;faults=0;lastVideo=-1;lastSlot=0;cancelTick();
   if(mode!=='stamp'){if(trackerState==='idle')initTracking();if(isLive&&!changing)requestTick()}syncControls();handHint();redraw();
@@ -555,16 +607,25 @@ function screenPoint(p){
   return {x,y};
 }
 const DROP_MS=325;
+function loseHand(now){
+  if(lastGood&&now-lastGood>DROP_MS){finishStroke();resetHand(now<touchUntil)}
+}
 function updateLandmarks(data,now){
-  if(!anchor||grab?.dragging)return;
-  const lm=data.landmarks[0];if(!lm){if(lastGood&&now-lastGood>DROP_MS)resetHand(now<touchUntil);return}
-  const p=screenPoint(lm[8]);if(p.x<0||p.x>1||p.y<0||p.y>1){if(lastGood&&now-lastGood>DROP_MS)resetHand(now<touchUntil);return}
+  if(grab?.dragging)return;
+  if(mode==='line'&&!anchor)return;
+  const lm=data.landmarks[0];if(!lm){loseHand(now);return}
+  const p=screenPoint(lm[8]);if(p.x<0||p.x>1||p.y<0||p.y>1){loseHand(now);return}
   const raw=data.worldLandmarks?.[0],pts=raw?.length===21?raw:lm.map(q=>({x:q.x,y:q.y*video.videoHeight/video.videoWidth,z:q.z}));
-  if(extension(pts,5)<.64){if(lastGood&&now-lastGood>DROP_MS)resetHand(now<touchUntil);return}
+  const index=extension(pts,5),others=[9,13,17].filter(i=>extension(pts,i)>.86).length,drawing=Boolean(live);
+  if(!(index>(drawing?.72:.79)&&others<=(drawing?2:1))){
+    if(index<.61||(index<.69&&others>=2))finishStroke();
+    loseHand(now);return;
+  }
   const gap=now-lastGood,step=smooth?gapPx(smooth,p):0;
-  if(gap>DROP_MS||step>Math.min(W,H)*.55){smooth=null;resetAim()}
+  if(gap>DROP_MS||step>Math.min(W,H)*.55){finishStroke();smooth=null;resetAim()}
   lastGood=now;const alpha=Math.min(.95,Math.max(.7,.67+step*.009+Math.max(0,gap-42)*.004));
   tip=smooth?{x:smooth.x+alpha*(p.x-smooth.x),y:smooth.y+alpha*(p.y-smooth.y)}:p;smooth=tip;
+  if(mode==='pipe'){if(gap<180)feedStroke(tip,false);return}
   noteAim(tip,now,gap>150);
 }
 const modelInput=document.createElement('canvas'),inputCtx=modelInput.getContext('2d',{alpha:false});
