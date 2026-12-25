@@ -7,6 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data:; media-src blob:; connect-src https://cdn.jsdelivr.net https://storage.googleapis.com; worker-src blob:; base-uri 'none'; form-action 'none'">
 <title>أسطى | كاميرا الرسم · تجربة</title>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://storage.googleapis.com" crossorigin>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='1' y='1' width='22' height='22' rx='6' fill='%230d5c52'/%3E%3Cpath d='M6 15l6-6 6 6M9 12v6h6v-6' fill='none' stroke='%23ffbd76' stroke-width='1.8'/%3E%3C/svg%3E">
 <style>
 :root{color-scheme:dark;--ink:#f8fcfa;--muted:#bed0cb;--brand:#0d5c52;--accent:#ffc185;--line:#53736a;font:500 16px Tahoma,system-ui,sans-serif}
@@ -80,7 +82,7 @@ for(const [i,s] of marks.entries()){
 let stream=null,gen=0,changing=false,mirrored=false,direction='environment',isLive=false,landmarker=null,loading=null,trackerState='idle',raf=0;
 let mode='pipe',selected=0,W=1,H=1,D=1,strokes=[],stamps=[],active=null,tip=null,smooth=null,gestureFrames=0;
 let lastVideo=-1,lastDetectTs=0,measureStart=0,measured=0,faults=0,lastGood=0,curlVotes=0;
-let delegate=null,inputLimit=384,inferenceMs=0,delegateSamples=0;
+let inputLimit=384,inferenceMs=0,delegateSamples=0;
 const art=document.createElement('canvas'),ink=art.getContext('2d');
 const pipesLayer=document.createElement('canvas'),pipesContext=pipesLayer.getContext('2d');
 const layers=[['#221b12',7],['#ffc185',4]].map(([color,width])=>{const buffer=document.createElement('canvas');return {buffer,context:buffer.getContext('2d'),color,width}});
@@ -96,7 +98,7 @@ function syncControls(){
 }
 function say(text){if(status.textContent!==text)status.textContent=text}
 function handHint(){
-  say(changing?'ببدّل الكاميرا…':mode==='stamp'?`دوس على الشاشة عشان تحط الرمز: ${marks[selected].label}.`:trackerState==='loading'?'بحمّل تتبع الصباع. الرموز تشتغل دلوقتي.':trackerState==='failed'?'تتبع الصباع ما اشتغلش. جرّب «وقف» وشغّل تاني، أو استخدم الرموز.':mode==='pipe'?'افرد سبابتك لرسم ماسورة. اقفل دايرة صغيرة واتني صباعك عشان تعمل بالوعة.':'افرد سبابتك بس عشان ترسم، واتنيها عشان توقف.');
+  say(changing?'ببدّل الكاميرا…':mode==='stamp'?`دوس على الشاشة عشان تحط الرمز: ${marks[selected].label}.`:trackerState==='loading'?'بجهّز تتبّع الصباع. استنى تعليمات الرسم هنا، والرموز شغّالة دلوقتي.':trackerState==='failed'?'تتبع الصباع ما اشتغلش. جرّب «وقف» وشغّل تاني، أو استخدم الرموز.':mode==='pipe'?'افرد سبابتك لرسم ماسورة. اقفل دايرة صغيرة واتني صباعك عشان تعمل بالوعة.':'افرد سبابتك بس عشان ترسم، واتنيها عشان توقف.');
 }
 function drawArc(layer,x,y,r){layer.beginPath();layer.arc(x,y,r,0,2*Math.PI)}
 function drawSegment(a,b){
@@ -247,19 +249,20 @@ canvas.addEventListener('pointerup',e=>{
   if(x<0||x>1||y<0||y>1)return;
   const item={x,y,i:selected};stamps.push(item);if(stamps.length>500){stamps.shift();redraw()}else{drawStamp(item);paint()}syncControls();
 });
-async function initTracking(cpuOnly=false){
-  if(landmarker||loading||!isLive)return;
-  trackerState='loading';handHint();
+async function initTracking(){
+  if(landmarker||loading)return;
+  trackerState='loading';if(isLive)handHint();
   loading=(async()=>{
     try{
-      const {FilesetResolver,HandLandmarker}=await import(`${cvBase}/vision_bundle.mjs`);
-      const vision=await FilesetResolver.forVisionTasks(`${cvBase}/wasm`);
-      const config={runningMode:'VIDEO',numHands:1,minHandDetectionConfidence:.45,minHandPresenceConfidence:.42,minTrackingConfidence:.45};
-      const make=async d=>HandLandmarker.createFromOptions(vision,{...config,baseOptions:{modelAssetPath:model,delegate:d}});
-      if(!cpuOnly){try{landmarker=await make('GPU');delegate='GPU'}catch(error){console.warn('GPU tracking unavailable; using CPU',error)}}
-      if(!landmarker){landmarker=await make('CPU');delegate='CPU'}
-      fps.title=`عدد فريمات تتبع الصباع في الثانية (${delegate})`;
-      trackerState='ready';faults=0;inferenceMs=0;delegateSamples=0;measureStart=0;measured=0;inputLimit=delegate==='GPU'?448:384;
+      const [api,bytes]=await Promise.all([
+        import(`${cvBase}/vision_bundle.mjs`),
+        fetch(model,{cache:'force-cache'}).then(response=>{if(!response.ok)throw Error(`Model: ${response.status}`);return response.arrayBuffer()})
+      ]);
+      const vision=await api.FilesetResolver.forVisionTasks(`${cvBase}/wasm`);
+      const build=()=>api.HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetBuffer:new Uint8Array(bytes),delegate:'CPU'},runningMode:'VIDEO',numHands:1,minHandDetectionConfidence:.45,minHandPresenceConfidence:.42,minTrackingConfidence:.45});
+      landmarker=await build();
+      fps.title='عدد فريمات تتبع الصباع في الثانية (CPU)';
+      trackerState='ready';faults=0;inferenceMs=0;delegateSamples=0;measureStart=0;measured=0;inputLimit=384;
     }catch(error){console.warn('Hand tracking setup failed',error);trackerState='failed'}
     finally{loading=null;if(isLive)handHint()}
   })();
@@ -314,9 +317,6 @@ function inferenceFrame(){
   if(modelInput.width!==w||modelInput.height!==h){modelInput.width=w;modelInput.height=h}
   inputCtx.drawImage(video,0,0,w,h);return modelInput;
 }
-function useCpu(){
-  try{landmarker.close()}catch{}landmarker=null;fps.textContent='— FPS';initTracking(true);
-}
 const useVideoFrames=typeof video.requestVideoFrameCallback==='function';
 function requestTick(){raf=useVideoFrames?video.requestVideoFrameCallback(tick):requestAnimationFrame(tick)}
 function cancelTick(){if(raf){if(useVideoFrames)video.cancelVideoFrameCallback(raf);else cancelAnimationFrame(raf);raf=0;}}
@@ -334,9 +334,8 @@ function tick(now,frame){
       const dt=now-measureStart;
       if(dt>=1000){
         fps.textContent=`${Math.round(measured*1000/dt)} FPS`;
-        fps.title=`${delegate} · ${src===video?video.videoWidth:src.width}×${src===video?video.videoHeight:src.height} · ${Math.round(inferenceMs)} ms`;
-        if(delegate==='GPU'&&delegateSamples>=7&&inferenceMs>66){useCpu()}
-        else if(inferenceMs>42&&inputLimit>288)inputLimit-=32;
+        fps.title=`CPU · ${src===video?video.videoWidth:src.width}×${src===video?video.videoHeight:src.height} · ${Math.round(inferenceMs)} ms`;
+        if(inferenceMs>42&&inputLimit>288)inputLimit-=32;
         else if(inferenceMs<20&&inputLimit<384)inputLimit+=32;
         measureStart=now;measured=0;
       }
@@ -344,7 +343,7 @@ function tick(now,frame){
       invalidatePoint(now);
       if(++faults>=3){
         console.warn('Hand tracking failed while running',error);
-        if(delegate==='GPU'){useCpu()}else{try{landmarker.close()}catch{}landmarker=null;fps.textContent='— FPS';trackerState='failed';handHint();resetHand()}
+        try{landmarker.close()}catch{}landmarker=null;fps.textContent='— FPS';trackerState='failed';handHint();resetHand();
       }
     }
     paint();
@@ -391,11 +390,12 @@ full.addEventListener('click',async()=>{
   catch{say('لو عايز تخفّي شريط المتصفح، افتح اللينك في Chrome وجرّب زر الشاشة الكاملة.');}
 });
 document.addEventListener('fullscreenchange',()=>{full.setAttribute('aria-pressed',String(Boolean(document.fullscreenElement)));fitViewport();});
-start.addEventListener('click',()=>{start.disabled=true;start.textContent='بفتح الكاميرا…';openCamera('environment',false)});
+start.addEventListener('click',()=>{start.disabled=true;start.textContent='بفتح الكاميرا…';copy.textContent='لو طلب إذن الكاميرا، دوس سماح. الرسم يبدأ أول ما تتبّع الصباع يجهز.';if(trackerState==='idle'||trackerState==='failed')initTracking();openCamera('environment',false)});
 ref('flip').addEventListener('click',()=>openCamera(direction==='user'?'environment':'user',true));
 ref('stop').addEventListener('click',()=>shutDown());
 addEventListener('pagehide',()=>shutDown());
 syncControls();
+if(isSecureContext&&navigator.mediaDevices?.getUserMedia)initTracking();
 </script>
 </body>
 </html>
