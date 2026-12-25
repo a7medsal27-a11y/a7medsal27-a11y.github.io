@@ -281,6 +281,8 @@ function simplifyStroke(points){
     if(gapPx(first,snap.point)<minLen)return null;
     return {nodes:[{...first},{...snap.point}],degrees:snap.degrees};
   }
+  const pathLength=points.reduce((sum,q,i)=>i?sum+gapPx(points[i-1],q):0,0);
+  if(pathLength&&chord<pathLength*.6){const stepped=steppedPath(points,Math.max(16,minLen));if(stepped)return {nodes:stepped,degrees:null}}
   const corner=Math.hypot(apex.x-B.x,apex.y-A.y)<=Math.hypot(apex.x-A.x,apex.y-B.y)?{x:B.x,y:A.y}:{x:A.x,y:B.y};
   const mid=unit(corner.x,corner.y);
   if(gapPx(first,mid)<minLen||gapPx(mid,last)<minLen)return null;
@@ -298,7 +300,14 @@ function paintLive(){
     }
   }
   const path=new Path2D();path.moveTo(points[0].x*W,points[0].y*H);
-  for(let i=1;i<points.length;i++)path.lineTo(points[i].x*W,points[i].y*H);
+  if(points.length===2)path.lineTo(points[1].x*W,points[1].y*H);
+  else{
+    for(let i=1;i<points.length-1;i++){
+      const c=points[i],n=points[i+1];
+      path.quadraticCurveTo(c.x*W,c.y*H,(c.x+n.x)*.5*W,(c.y+n.y)*.5*H);
+    }
+    path.lineTo(points[points.length-1].x*W,points[points.length-1].y*H);
+  }
   let ax=W,ay=H,bx=0,by=0;
   for(const p of points){ax=Math.min(ax,p.x*W);ay=Math.min(ay,p.y*H);bx=Math.max(bx,p.x*W);by=Math.max(by,p.y*H)}
   liveBox={x:Math.floor(ax-9),y:Math.floor(ay-9),w:Math.ceil(bx-ax+19),h:Math.ceil(by-ay+19)};
@@ -309,10 +318,44 @@ function paintLive(){
 function beginStroke(p){live={points:[{x:p.x,y:p.y}],travel:0};handHint()}
 function feedStroke(p,light){
   if(!live)beginStroke(p);
-  const last=live.points.at(-1),next=light?{x:last.x+.7*(p.x-last.x),y:last.y+.7*(p.y-last.y)}:{x:p.x,y:p.y},step=gapPx(last,next);
+  const last=live.points.at(-1),step=gapPx(last,p);
   if(step<1.2)return;
-  live.points.push(next);live.travel+=step;paintLive();
+  live.points.push({x:p.x,y:p.y});live.travel+=step;paintLive();
   if(live.points.length>900)finishStroke();
+}
+function perpDistance(a,b,q){
+  const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
+  if(!len)return Math.hypot(q.x-a.x,q.y-a.y);
+  return Math.abs((q.x-a.x)*dy-(q.y-a.y)*dx)/len;
+}
+function rdp(pts,tol){
+  if(pts.length<3)return pts.slice();
+  const keep=new Uint8Array(pts.length);keep[0]=1;keep[pts.length-1]=1;
+  const stack=[[0,pts.length-1]];
+  while(stack.length){
+    const [s,e]=stack.pop();let best=-1,bestD=tol;
+    for(let i=s+1;i<e;i++){const d=perpDistance(pts[s],pts[e],pts[i]);if(d>bestD){bestD=d;best=i}}
+    if(best>0){keep[best]=1;stack.push([s,best],[best,e])}
+  }
+  return pts.filter((_,i)=>keep[i]);
+}
+function steppedPath(points,minLeg){
+  const pxPoints=points.map(px);
+  let tol=Math.max(14,minLeg);
+  for(let attempt=0;attempt<3;attempt++){
+    const keys=rdp(pxPoints,tol),nodes=[{...points[0]}];
+    for(let i=1;i<keys.length;i++){
+      const a=keys[i-1],b=keys[i],dx=b.x-a.x,dy=b.y-a.y;
+      if(Math.abs(dx)>=.5&&Math.abs(dy)>=.5)nodes.push(unit(Math.abs(dx)>=Math.abs(dy)?b.x:a.x,Math.abs(dx)>=Math.abs(dy)?a.y:b.y));
+      nodes.push(unit(b.x,b.y));
+    }
+    nodes[nodes.length-1]={...points[points.length-1]};
+    const kept=[nodes[0]];
+    for(const node of nodes.slice(1))if(gapPx(kept[kept.length-1],node)>1)kept.push(node);
+    if(kept.length>=2&&kept.length<=9)return kept;
+    tol*=1.8;
+  }
+  return null;
 }
 function finishStroke(){
   if(!live)return;
