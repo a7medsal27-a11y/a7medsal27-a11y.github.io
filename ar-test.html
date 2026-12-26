@@ -94,7 +94,9 @@ for(const [i,s] of marks.entries()){
 let stream=null,gen=0,changing=false,mirrored=false,direction='environment',isLive=false,landmarker=null,loading=null,trackerState='idle',raf=0;
 let mode='pipe',selected=0,W=1,H=1,D=1,stamps=[],tip=null,smooth=null;
 let lastVideo=-1,lastDetectTs=0,lastSlot=0,measureStart=0,measured=0,faults=0,lastGood=0;
-const TRACK_PERIOD=1000/15;
+const TRACK_FASTEST=1000/22,TRACK_SLOWEST=1000/12;
+let trackPeriod=1000/15;
+const nextTrackPeriod=()=>Math.min(TRACK_SLOWEST,Math.max(TRACK_FASTEST,(inferenceMs||26)/0.50));
 let inputLimit=256,inferenceMs=0,delegateSamples=0;
 const art=document.createElement('canvas'),ink=art.getContext('2d');
 const pipesLayer=document.createElement('canvas'),pipesContext=pipesLayer.getContext('2d');
@@ -276,17 +278,18 @@ function simplifyStroke(points){
   const A=px(first),B=px(last),ux=(B.x-A.x)/chord,uy=(B.y-A.y)/chord;
   let apex=null,deviation=0;
   for(const point of points){const q=px(point),d=Math.abs((q.x-A.x)*uy-(q.y-A.y)*ux);if(d>deviation){deviation=d;apex=q}}
-  const snap=snapEdge(first,last);
-  if(!apex||deviation<Math.max(18,chord*.18)){
+  const snap=snapEdge(first,last),drawn=points.reduce((sum,q,i)=>i?sum+gapPx(points[i-1],q):0,0);
+  const loopish=drawn>0&&chord<drawn*.6;
+  const shallow=!loopish&&Math.min(Math.abs(B.x-A.x),Math.abs(B.y-A.y))<20;
+  if(!apex||shallow||deviation<Math.max(18,chord*.18)){
     if(gapPx(first,snap.point)<minLen)return null;
-    return {nodes:[{...first},{...snap.point}],degrees:snap.degrees};
+    return {nodes:[{...first},{...snap.point}],degrees:snap.degrees,drawn};
   }
-  const pathLength=points.reduce((sum,q,i)=>i?sum+gapPx(points[i-1],q):0,0);
-  if(pathLength&&chord<pathLength*.6){const stepped=steppedPath(points,Math.max(16,minLen));if(stepped)return {nodes:stepped,degrees:null}}
+  if(loopish){const stepped=steppedPath(points,Math.max(30,minLen));if(stepped)return {nodes:stepped,degrees:null,drawn}}
   const corner=Math.hypot(apex.x-B.x,apex.y-A.y)<=Math.hypot(apex.x-A.x,apex.y-B.y)?{x:B.x,y:A.y}:{x:A.x,y:B.y};
   const mid=unit(corner.x,corner.y);
   if(gapPx(first,mid)<minLen||gapPx(mid,last)<minLen)return null;
-  return {nodes:[{...first},{...mid},{...last}],degrees:null};
+  return {nodes:[{...first},{...mid},{...last}],degrees:null,drawn};
 }
 let liveBox=null;
 function paintLive(){
@@ -339,21 +342,37 @@ function rdp(pts,tol){
   }
   return pts.filter((_,i)=>keep[i]);
 }
+function reduceKeys(keys,maxKeys){
+  if(keys.length<=maxKeys)return keys;
+  const out=[keys[0]],step=(keys.length-1)/(maxKeys-1);
+  for(let i=1;i<maxKeys-1;i++)out.push(keys[Math.round(i*step)]);
+  out.push(keys[keys.length-1]);return out;
+}
 function steppedPath(points,minLeg){
-  const pxPoints=points.map(px);
-  let tol=Math.max(14,minLeg);
-  for(let attempt=0;attempt<3;attempt++){
-    const keys=rdp(pxPoints,tol),nodes=[{...points[0]}];
+  const pxPoints=points.map(px),endPoint=points[points.length-1],base=rdp(pxPoints,Math.max(16,minLeg));
+  for(const maxKeys of [5,4,3]){
+    const keys=reduceKeys(base,maxKeys),nodes=[{...points[0]}];
     for(let i=1;i<keys.length;i++){
-      const a=keys[i-1],b=keys[i],dx=b.x-a.x,dy=b.y-a.y;
-      if(Math.abs(dx)>=.5&&Math.abs(dy)>=.5)nodes.push(unit(Math.abs(dx)>=Math.abs(dy)?b.x:a.x,Math.abs(dx)>=Math.abs(dy)?a.y:b.y));
-      nodes.push(unit(b.x,b.y));
+      const b=keys[i],P=px(nodes[nodes.length-1]),dx=b.x-P.x,dy=b.y-P.y,ax=Math.abs(dx),ay=Math.abs(dy);
+      if(ax<minLeg&&ay<minLeg)continue;
+      if(ax>=minLeg&&ay>=minLeg){nodes.push(unit(ax>=ay?b.x:P.x,ax>=ay?P.y:b.y));nodes.push(unit(b.x,b.y))}
+      else if(ax>=minLeg)nodes.push(unit(b.x,P.y));
+      else nodes.push(unit(P.x,b.y));
     }
-    nodes[nodes.length-1]={...points[points.length-1]};
+    const P=px(nodes[nodes.length-1]),E=px(endPoint),dx=E.x-P.x,dy=E.y-P.y,ax=Math.abs(dx),ay=Math.abs(dy);
+    if(ax>=minLeg&&ay>=minLeg)nodes.push(unit(ax>=ay?E.x:P.x,ax>=ay?P.y:E.y),{...endPoint});
+    else if(ax>=minLeg)nodes.push(unit(E.x,P.y));
+    else if(ay>=minLeg)nodes.push(unit(P.x,E.y));
     const kept=[nodes[0]];
     for(const node of nodes.slice(1))if(gapPx(kept[kept.length-1],node)>1)kept.push(node);
-    if(kept.length>=2&&kept.length<=9)return kept;
-    tol*=1.8;
+    const clean=[kept[0]];
+    for(let i=1;i<kept.length-1;i++){
+      const a=clean[clean.length-1],b=kept[i],c=kept[i+1];
+      const collinear=(Math.abs(a.x-b.x)<1e-6&&Math.abs(b.x-c.x)<1e-6)||(Math.abs(a.y-b.y)<1e-6&&Math.abs(b.y-c.y)<1e-6);
+      if(!collinear)clean.push(b);
+    }
+    if(kept.length>1)clean.push(kept[kept.length-1]);
+    if(clean.length>=2&&clean.length<=7)return clean;
   }
   return null;
 }
@@ -364,18 +383,22 @@ function finishStroke(){
   if(simplified){
     committed={kind:'pipe',nodes:simplified.nodes,scale:widths[widthIndex]};
     runs.push(committed);if(runs.length>75)runs.shift();
-    focused=committed;lastMeasure={a:committed.nodes[0],b:committed.nodes.at(-1),degrees:simplified.degrees,path:committed.nodes};
+    const legSum=pathPx(committed.nodes),approx=Boolean(simplified.drawn)&&Math.abs(legSum-simplified.drawn)>simplified.drawn*.12;
+    focused=committed;lastMeasure={a:committed.nodes[0],b:committed.nodes.at(-1),degrees:simplified.degrees,path:committed.nodes,length:{px:approx?simplified.drawn:legSum,approx}};
   }
   redraw();syncControls();handHint();
-  if(committed)setMeasure(lastMeasure.a,lastMeasure.b,lastMeasure.degrees,lastMeasure.path);
+  if(committed)setMeasure(lastMeasure.a,lastMeasure.b,lastMeasure.degrees,lastMeasure.path,lastMeasure.length);
   if(committed&&!nudged&&!activeCalibration()){nudged=true;say('عايز الطول بالسنتيمتر؟ اضغط «معايرة» مرة واحدة.')}
 }
 function pathPx(path){return path.length<2?0:path.reduce((sum,p,i)=>i?sum+gapPx(path[i-1],p):0,0)}
-function setMeasure(a,b,degrees,path){
+function setMeasure(a,b,degrees,path,lengthInfo){
   const calibration=activeCalibration();
   if(!a||!b){metric.textContent=calibration?'الطول بالسنتيمتر جاهز':'الطول نسبة من قطر الشاشة';return}
-  const length=path&&path.length>1?pathPx(path):gapPx(a,b),tail=degrees===null||degrees===undefined?'':` · تثبيت ${arabicNumber.format(degrees)}°`;
-  metric.textContent=calibration?`${mode==='pipe'?'طول الماسورة':'الطول'} ${arabicNumber.format(Math.round(length*calibration.cmPerPx))} سم${tail}`:`${arabicNumber.format(Math.round(100*length/Math.hypot(W,H)))}٪ من قطر الشاشة${tail}`;
+  const length=lengthInfo&&lengthInfo.px>0?lengthInfo.px:(path&&path.length>1?pathPx(path):gapPx(a,b)),
+    approx=Boolean(lengthInfo&&lengthInfo.approx),
+    tail=degrees===null||degrees===undefined?'':` · تثبيت ${arabicNumber.format(degrees)}°`,
+    rough=approx?' تقريبي':'';
+  metric.textContent=calibration?`${mode==='pipe'?'طول الماسورة':'الطول'} ${arabicNumber.format(Math.round(length*calibration.cmPerPx))} سم${rough}${tail}`:`${arabicNumber.format(Math.round(100*length/Math.hypot(W,H)))}٪ من قطر الشاشة${rough}${tail}`;
 }
 function refreshPlanControls(){
   cancelPoint.hidden=!anchor||mode==='stamp';cancelPoint.textContent=chain?'إنهاء':'إلغاء النقطة';
@@ -589,7 +612,7 @@ function saveCalibration(){
   calib={cmPerPx:cm/pixels,portrait:portraitNow()};
   try{localStorage.setItem(CAL_KEY,JSON.stringify(calib))}catch{}
   closeCalibration();
-  if(lastMeasure)setMeasure(lastMeasure.a,lastMeasure.b,lastMeasure.degrees,lastMeasure.path);else setMeasure();
+  if(lastMeasure)setMeasure(lastMeasure.a,lastMeasure.b,lastMeasure.degrees,lastMeasure.path,lastMeasure.length);else setMeasure();
   syncControls();say(`تمت المعايرة: ${arabicNumber.format(cm)} سم. كل الأطوال بقت بالسنتيمتر.`);
 }
 calibrate.addEventListener('click',startCalibration);
@@ -685,11 +708,11 @@ function tick(now,frame){
   raf=0;if(!isLive||changing||mode==='stamp')return;
   const ts=frame?.mediaTime??video.currentTime;
   if(trackerState==='ready'&&video.readyState>=2&&ts!==lastVideo&&now>=lastSlot-3){
-    lastVideo=ts;lastSlot+=TRACK_PERIOD;if(lastSlot<now-8)lastSlot=now+TRACK_PERIOD;
+    lastVideo=ts;lastSlot+=trackPeriod;if(lastSlot<now-8)lastSlot=now+trackPeriod;
     try{
       const begin=performance.now(),src=inferenceFrame(),hand=landmarker.detectForVideo(src,Math.max(lastDetectTs+1,Math.floor(now)));
       lastDetectTs=Math.max(lastDetectTs+1,Math.floor(now));
-      const cost=performance.now()-begin;delegateSamples++;if(delegateSamples===3)inferenceMs=cost;else if(delegateSamples>3)inferenceMs=inferenceMs*.86+cost*.14;
+      const cost=performance.now()-begin;delegateSamples++;if(delegateSamples===3)inferenceMs=cost;else if(delegateSamples>3)inferenceMs=inferenceMs*.86+cost*.14;trackPeriod=nextTrackPeriod();
       updateLandmarks(hand,now);faults=0;
       if(!measureStart)measureStart=now;measured++;
       const dt=now-measureStart;
